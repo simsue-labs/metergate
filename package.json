@@ -1,7 +1,7 @@
 {
   "name": "metergate",
-  "version": "1.1.0",
-  "description": "x402-metered data API with an autonomous paying agent on FurlPay sandbox rails",
+  "version": "1.2.0",
+  "description": "x402-metered data API: a policy-limited paying agent on FurlPay sandbox rails, plus a read-only onchain USDC verifier",
   "type": "module",
   "main": "src/meter.js",
   "scripts": {
@@ -9,7 +9,8 @@
     "agent": "node src/agent.js",
     "demo": "node src/demo.js",
     "demo:offline": "node src/demo-offline.js",
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "demo:onchain": "node src/demo-onchain.js"
   },
   "engines": {
     "node": ">=20"

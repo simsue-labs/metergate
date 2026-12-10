@@ -13,6 +13,7 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { getSettlement as defaultGetSettlement } from './furlpay.js';
+import { ONCHAIN_CHAINS } from './onchain.js';
 import { toMicros, fromMicros } from './policy.js';
 
 export const PRICE_USDC = process.env.PRICE_USDC || '1.00';
@@ -93,7 +94,12 @@ export function createReceiptStore({ ttlMs = RECEIPT_TTL_MS, max = RECEIPT_MAX, 
   };
 }
 
-function challenge(resource, nonce, price = PRICE_USDC) {
+// Two rails, one contract. A buyer may settle through the FurlPay sandbox
+// (`exact`, the machine-speed path the agent demo uses) or have already sent
+// USDC on Arbitrum/Base and hand over the transaction hash (`exact-onchain`).
+// Both produce the same thing the meter cares about: an id that is worth one
+// call on one resource.
+function challenge(resource, nonce, price = PRICE_USDC, payee = PAY_TO) {
   return {
     x402Version: 1,
     accepts: [
@@ -104,10 +110,29 @@ function challenge(resource, nonce, price = PRICE_USDC) {
         resource,
         description: 'MeterGate market-risk snapshot (per call)',
         mimeType: 'application/json',
-        payTo: PAY_TO,
+        payTo: payee,
         maxTimeoutSeconds: 120,
         asset: USDC,
-        extra: { name: 'USDC', version: '2', nonce },
+        extra: { name: 'USDC', version: '2', nonce, rail: 'furlpay-sandbox' },
+      },
+      {
+        scheme: 'exact-onchain',
+        network: NETWORK,
+        maxAmountRequired: price,
+        resource,
+        description: 'MeterGate market-risk snapshot (per call)',
+        mimeType: 'application/json',
+        payTo: payee,
+        maxTimeoutSeconds: 900,
+        asset: USDC,
+        extra: {
+          name: 'USDC',
+          version: '2',
+          rail: 'onchain',
+          usdc: ONCHAIN_CHAINS[NETWORK]?.usdc,
+          minConfirmations: ONCHAIN_CHAINS[NETWORK]?.defaultConfirmations,
+          nonce,
+        },
       },
     ],
   };
@@ -132,7 +157,7 @@ function snapshot(symbol) {
 
 // verifyPayment() is exported for tests and for embedders that already have a
 // settlement fetcher. `store` is a createReceiptStore() instance.
-export async function verifyPayment(header, { priceMicros, resource, store, fetchSettlement = defaultGetSettlement }) {
+export async function verifyPayment(header, { priceMicros, resource, store, fetchSettlement = defaultGetSettlement, onchain = null, payee = PAY_TO }) {
   if (!header) return { ok: false, reason: 'payment_required' };
   let payload;
   try {
@@ -140,6 +165,45 @@ export async function verifyPayment(header, { priceMicros, resource, store, fetc
   } catch {
     return { ok: false, reason: 'malformed_payment' };
   }
+
+  // An onchain receipt is a transaction hash; the chain, not the caller,
+  // supplies the amount and the payee.
+  if (payload && payload.scheme === 'exact-onchain') {
+    const txHash = payload.txHash;
+    if (!txHash || typeof txHash !== 'string' || txHash.length > 128) {
+      return { ok: false, reason: 'missing_tx_hash' };
+    }
+    if (!onchain) return { ok: false, reason: 'onchain_not_configured' };
+    if (store.wasSpent(txHash)) {
+      const rec = store.records.get(txHash);
+      if (rec && rec.resource !== resource) return { ok: false, reason: 'receipt_bound_to_other_resource' };
+      return { ok: false, reason: 'receipt_already_spent' };
+    }
+    {
+      const reservation = store.reserve(txHash, resource, null);
+      if (!reservation.ok) return { ok: false, reason: reservation.reason };
+      const verdict = await onchain.verify({ txHash, payee, priceMicros });
+      if (!verdict.ok) {
+        store.release(txHash);
+        return { ok: false, reason: verdict.reason };
+      }
+      const rec = store.records.get(txHash);
+      if (rec) rec.amountMicros = BigInt(verdict.receipt.amountMicros);
+      store.commit(txHash);
+      return {
+        ok: true,
+        receipt: {
+          scheme: 'exact-onchain',
+          txHash,
+          amount: fromMicros(BigInt(verdict.receipt.amountMicros)),
+          txReference: txHash,
+          confirmations: verdict.receipt.confirmations,
+          resource,
+        },
+      };
+    }
+  }
+
   const settlementId = payload && payload.settlementId;
   if (!settlementId || typeof settlementId !== 'string' || settlementId.length > 128) {
     return { ok: false, reason: 'missing_settlement' };
@@ -179,6 +243,7 @@ export async function verifyPayment(header, { priceMicros, resource, store, fetc
   return {
     ok: true,
     receipt: {
+      scheme: 'exact',
       settlementId,
       amount: fromMicros(amountMicros),
       txReference: record.txReference,
@@ -187,8 +252,15 @@ export async function verifyPayment(header, { priceMicros, resource, store, fetc
   };
 }
 
-export function createServer({ store = createReceiptStore(), fetchSettlement = defaultGetSettlement } = {}) {
-  const priceMicrosFor = (tier) => toMicros(tier === 'deep' ? PREMIUM_USDC : PRICE_USDC);
+export function createServer({
+  store = createReceiptStore(),
+  fetchSettlement = defaultGetSettlement,
+  onchain = null,
+  payee = PAY_TO,
+  priceUsdc = PRICE_USDC,
+  premiumUsdc = PREMIUM_USDC,
+} = {}) {
+  const priceMicrosFor = (tier) => toMicros(tier === 'deep' ? premiumUsdc : priceUsdc);
 
   return http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
@@ -204,7 +276,7 @@ export function createServer({ store = createReceiptStore(), fetchSettlement = d
     if (!m) return send(404, { error: 'not_found' });
 
     const tier = m[1];
-    const price = tier === 'deep' ? PREMIUM_USDC : PRICE_USDC;
+    const price = tier === 'deep' ? premiumUsdc : priceUsdc;
     const symbol = m[2].toUpperCase();
     const resource = `${url.pathname}`;
     const nonce = crypto.randomUUID();
@@ -213,18 +285,27 @@ export function createServer({ store = createReceiptStore(), fetchSettlement = d
       resource,
       store,
       fetchSettlement,
+      onchain,
+      payee,
     });
 
     if (!verdict.ok) {
       if (verdict.reason !== 'payment_required') console.log(`[meter] reject: ${verdict.reason}`);
-      const body = challenge(resource, nonce, price);
+      const body = challenge(resource, nonce, price, payee);
       return send(402, { ...body, error: verdict.reason === 'payment_required' ? undefined : verdict.reason },
         { 'www-authenticate': 'Payment realm="metergate", scheme="exact"' });
     }
 
     return send(200, {
       ...snapshot(symbol),
-      paid: { settlementId: verdict.receipt.settlementId, amount: verdict.receipt.amount, txReference: verdict.receipt.txReference },
+      paid: {
+        scheme: verdict.receipt.scheme,
+        settlementId: verdict.receipt.settlementId,
+        txHash: verdict.receipt.txHash,
+        confirmations: verdict.receipt.confirmations,
+        amount: verdict.receipt.amount,
+        txReference: verdict.receipt.txReference,
+      },
     });
   });
 }

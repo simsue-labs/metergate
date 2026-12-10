@@ -7,7 +7,12 @@ MeterGate is a small, runnable reference for the agentic-payments pattern behind
 3. the API **verifies the settlement server-side** before releasing data, and **binds each receipt to one resource and one use**,
 4. the merchant verifies FurlPay's **HMAC-SHA512 webhook** signature (`${ts}.${rawBody}`).
 
-Everything runs on FurlPay's sandbox (`fp_test_*` keys, `simulated: true`, `0xsim_*` references). No real funds, no wallet key, no KYC step is required to run it.
+A caller may settle on either of two rails, and the meter enforces the same rule on both:
+
+- **`exact` — FurlPay sandbox.** Machine-speed: quote → idempotent settlement → simulated deposit → `0xsim_…` reference. This is the rail the autonomous buyer uses.
+- **`exact-onchain` — USDC on Arbitrum One or Base.** The payer sends USDC and hands over the transaction hash; the meter reads the chain (read-only JSON-RPC, no signer) and takes the amount, the payee, the token, and the confirmation count from the transfer log itself. `npm run demo:onchain` does this against a real mainnet transaction.
+
+Everything runs on FurlPay's sandbox by default (`fp_test_*` keys, `simulated: true`, `0xsim_*` references), and the onchain rail is read-only. No real funds, no wallet key, no KYC step is required to run either one.
 
 ## Why this exists
 
@@ -64,7 +69,6 @@ WEBHOOK furlpay:sandbox:settlement.settled: signature verified | simulated true
 ```
 
 ## Run it with no key at all
-
 ```bash
 npm run demo:offline
 ```
@@ -82,23 +86,57 @@ POLICY payee reroute: http 402 blocked=payee_not_allowed:0x…dEaD (no quote or 
 LEDGER: 2 paid calls, 2005000 micro-USDC committed
 ```
 
+## Second rail: a payment that really happened onchain
+
+```bash
+npm run demo:onchain
+```
+
+This finds a recent USDC transfer on Arbitrum One (`eth_getLogs`, last 200 blocks), treats its
+recipient as the merchant's deposit address, and runs the meter against the real transaction:
+
+```
+network  eip155:42161 (arbitrum) · rpc https://arb1.arbitrum.io/rpc
+tx       0x72ce2ad7b8990014077324f69de4b6004cf03eb6775482630d9f80afed5dff99
+payee    0x17c53f22942dfa8dfa36f2d1f4fa4f88adec4d53   (the recipient of that live transfer)
+402      accepts: exact(1.00 furlpay-sandbox), exact-onchain(1.00 onchain)
+DEEP     1.00-tier hash against the 2.00 tier -> http 402 underpaid:1000000
+PAY      0x72ce2ad7b8… -> http 200 | 1.000000 USDC | 80 confirmations | scheme exact-onchain
+DATA     {"symbol":"BTC","spotUsd":115941,"riskScore":36}
+REPLAY   same hash again -> http 402 "receipt_already_spent"
+RESOURCE same hash on /v1/market/ETH -> http 402 "receipt_bound_to_other_resource"
+```
+
+Nothing in that transcript is simulated: the amount is decoded from the ERC-20 `Transfer` log, the
+payee is the `to` field of that log, the confirmation count is `head - txBlock + 1`, and the block
+timestamp decides freshness. The demo borrows a stranger's transfer because the project holds no
+funds; in production the payee is the merchant's own deposit address and the payer is the customer.
+Replay `TX_HASH=0x… PAYEE=0x… npm run demo:onchain` to re-run it against a known transaction.
+
+Why this rail matters for the product: an agent that already has a wallet does not need a
+new processor to pay an API. It sends USDC and presents the hash. The meter still decides
+whether that hash is worth a call, and it decides it from chain state rather than from the
+caller's claim.
+
 ## Tests
 
 ```bash
 npm test        # node --test, no network, no keys, no dependencies
 ```
 
-23 tests run in under a second. They are written against the two properties the project claims,
+40 tests run in under a second. They are written against the properties the project claims,
 not against its implementation details:
 
 | Area | What is asserted |
 |---|---|
 | `test/policy.test.js` | USDC amounts are integer micro-units (no float drift); per-call ceiling, run total including fees, asset, chain, payee allowlist, scheme, timeout, and zero/malformed prices |
 | `test/meter.test.js` | 402 body shape; one receipt buys one call; a receipt is bound to its resource; underpaid and unsettled receipts refused; two concurrent requests with one receipt yield exactly one 200; a spent receipt stays spent across a restart when `SPENT_STORE` is set; malformed headers and unknown paths |
+| `test/onchain.test.js` | A live-shaped receipt is read correctly (token, payee, amount, confirmations); reverted, unconfirmed, underpaid, wrong-token, wrong-payee, stale, and unreachable-RPC cases each refuse with their own reason; both rails appear in one 402; one onchain hash buys one call and no second one, on any resource |
 | `test/policy-and-agent.test.js` | The agent refuses an out-of-mandate 402 **without creating a quote or settlement**; an in-policy purchase records price and fee in the ledger; a fourth 1.50 call is refused once the 5.00 run cap is reached |
 | same file, webhook block | HMAC-SHA512 over `${ts}.${rawBody}` verifies; one changed byte fails; a correctly signed *stale* delivery is refused; missing ts/sig, wrong secret, and non-hex signatures are refused |
 
-CI (`.github/workflows/ci.yml`) runs the suite and the offline demo on Node 20 and 22.
+CI (`.github/workflows/ci.yml`) runs the suite and the offline demo on Node 20 and 22 — no
+network, no keys, no dependencies.
 
 ## Files
 
@@ -109,9 +147,11 @@ CI (`.github/workflows/ci.yml`) runs the suite and the offline demo on Node 20 a
 | `src/agent.js` | `createPayingAgent()`: 402 → mandate check → quote → settlement → retry, with a per-agent ledger |
 | `src/furlpay.js` | Sandbox client (keys, customers, KYB simulation, quotes, idempotent settlements, webhooks) |
 | `src/webhook.js` | Constant-time HMAC-SHA512 verification of `${ts}.${rawBody}` with a freshness window |
+| `src/onchain.js` | Read-only onchain verifier: `eth_getTransactionReceipt` → USDC `Transfer` log to the payee → amount ≥ price → confirmation and freshness checks. Injectable RPC for tests |
 | `src/fake-rail.js` | In-memory rail used by `demo:offline` and the tests |
 | `src/demo.js` | End-to-end run against the real sandbox: 3 paid calls + 1 policy refusal + webhook check |
 | `src/demo-offline.js` | Same walk-through with no key and no network |
+| `src/demo-onchain.js` | The same meter against a real Arbitrum USDC transaction — no key, no wallet, no funds |
 
 ## Threat model — what the two gates actually stop
 
@@ -130,6 +170,12 @@ A 402 is an **untrusted quote from a server the agent has never met**, and a set
 | Underpayment (settled for less than the price) | meter: integer micro-unit comparison | `meter.test.js` |
 | Replayed webhook delivery | verifier: timestamp freshness window | `policy-and-agent.test.js` |
 | Forged webhook body | verifier: constant-time HMAC-SHA512 | `policy-and-agent.test.js` |
+| Onchain: reverted transaction quoted as payment | meter: `tx_reverted` before any log is read | `onchain.test.js` |
+| Onchain: a Transfer to someone else, or in another token | meter: log must match token **and** payee, amount decoded from that log | `onchain.test.js` |
+| Onchain: 0.999999 USDC for a 1.00 price | meter: integer micro-unit comparison against the decoded amount | `onchain.test.js` |
+| Onchain: a hash that is not confirmed enough | meter: `not_enough_confirmations:n/3` | `onchain.test.js` |
+| Onchain: an old public transfer reused as a fresh receipt | meter: block-timestamp freshness window (`stale_tx`) plus one-use store | `onchain.test.js` |
+| Onchain: the node is unreachable or hostile | meter: `rpc_unavailable`, nothing served | `onchain.test.js` |
 
 **Residual limits, stated rather than hidden:**
 
@@ -139,6 +185,10 @@ A 402 is an **untrusted quote from a server the agent has never met**, and a set
 - The price list is static configuration; dynamic pricing would need the same integer path.
 - The settlement lookup lists settlements and matches by id; a paginated production endpoint
   should expose `GET /settlements/:id`.
+- The onchain rail trusts one JSON-RPC endpoint. A production deployment should read the same
+  receipt from two providers, or require finality (Base: L1-confirmed) rather than a block count.
+- The onchain rail accepts any payer, because the payer's identity is not what is being sold;
+  per-customer metering would need the payer address in the receipt binding.
 
 ## Notes and limits
 

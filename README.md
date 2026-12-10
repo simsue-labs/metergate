@@ -192,6 +192,47 @@ A 402 is an **untrusted quote from a server the agent has never met**, and a set
 - The onchain rail accepts any payer, because the payer's identity is not what is being sold;
   per-customer metering would need the payer address in the receipt binding.
 
+## Who pays, and why (the business, stated plainly)
+
+**Who pays.** The buyer is a software agent that has a task and a budget, not a person with a card.
+Concretely: an agent framework that already pays for model tokens needs the same trick for data and
+APIs. Its operator funds a wallet and sets a ceiling; the agent discovers a paid endpoint, reads the
+402 terms, pays per call, and stops when the ceiling is hit. The alternative today is an API key,
+monthly invoice, and a human who reconciles usage — which is why agents are usually given free
+scraping or nothing at all.
+
+**What they buy.** One call of something that is expensive to keep current: a market snapshot, a
+risk score, a document extraction, a signed data brief, a model inference. The price is per call and
+small (1.00 USDC a call here, 2.00 for the deep endpoint), because that is the unit the agent actually consumes.
+
+**What the operator gets.** Two things an ordinary API does not give: a payment that settles to
+their own wallet without a merchant account, and a receipt that cannot be reused — so metering,
+refunds and dispute handling are decided by the ledger rather than by a billing team.
+
+**Why now.** x402 (HTTP 402) went from proposal to working ecosystem in 2025–26: client libraries,
+facilitators and a live sandbox ecosystem exist, and the launch partners are exactly the agent
+platforms that would consume this. The missing piece on the provider side is not a payment scheme —
+it is a *meter* that a provider can drop in front of an existing HTTP service, that settles on the
+chain the provider already uses, and that refuses the payment abuses (replay, payee swap,
+underpayment, wrong asset, stale receipts) that appear the moment money is on the wire.
+
+**Competition, honestly.** Coinbase's x402 reference implementation and its facilitator cover the EVM
+handshake; FurlPay covers settlement-as-a-service with a sandbox; Cloudflare's pay-per-crawl charges
+crawlers at the edge. MeterGate is not a new payment scheme. It is a small, tested meter that
+(a) speaks the same 402 handshake, (b) settles on two rails — a hosted sandbox and a *real on-chain*
+USDC transfer verified from the chain — and (c) is written so a provider can read all of it in one
+sitting. The wedge is the second rail plus the refusals: most x402 demos show a happy path payment;
+this one shows the payment that must be refused.
+
+**Unit economics.** The meter costs one HTTP round trip plus one JSON-RPC read per paid call; at
+Base/Arbitrum gas a settlement is far below the 1.00–2.00 USDC prices above, so a 1.00 USDC call is
+profitable at any plausible volume. The Stellar rail (see
+[metergate-stellar](https://github.com/simsue-labs/stellar-metergate)) adds a chain where finality is
+~5 s and fees are deterministic, with the quote carried in the payment's memo.
+
+**What is not proven.** There is no paying customer yet, no signed provider, and no production
+facilitator signer. The numbers above are prices this meter sets, not revenue it has earned.
+
 ## Notes and limits
 
 - FurlPay's sandbox quotes refuse amounts whose value sits below network/spread/platform fees; 1.00 USDC is the smallest quote this project used.

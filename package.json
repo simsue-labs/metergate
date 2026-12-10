@@ -1,0 +1,13 @@
+{
+  "name": "metergate",
+  "version": "1.0.0",
+  "description": "x402-metered data API with an autonomous paying agent on FurlPay sandbox rails",
+  "type": "module",
+  "main": "src/meter.js",
+  "scripts": {
+    "server": "node src/meter.js",
+    "agent": "node src/agent.js",
+    "demo": "node src/demo.js"
+  },
+  "license": "MIT"
+}

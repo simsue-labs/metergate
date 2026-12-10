@@ -1,0 +1,46 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [20, 22]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      # The project has no dependencies on purpose; this only proves the
+      # manifest is installable on a clean machine.
+      - name: Install
+        run: npm install --no-audit --no-fund
+
+      - name: Unit tests (no network, no keys, no dependencies)
+        run: npm test
+
+      - name: Offline demo - pay, replay, over-price, payee reroute
+        run: npm run demo:offline | tee demo.log
+
+      # The demo's output is the claim. If a gate silently opens, the run fails
+      # here even when every unit test still passes.
+      - name: Assert every gate in the demo output stayed closed
+        run: |
+          grep -q '^PAY BTC: http 200' demo.log
+          grep -q 'http 402 "receipt_already_spent"' demo.log
+          grep -q 'blocked=per_call_limit:1.50' demo.log
+          grep -q 'blocked=payee_not_allowed:' demo.log
+          grep -q '^LEDGER: 2 paid calls, 2005000 micro-USDC committed' demo.log

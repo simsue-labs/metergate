@@ -14,6 +14,8 @@ A caller may settle on either of two rails, and the meter enforces the same rule
 
 Everything runs on FurlPay's sandbox by default (`fp_test_*` keys, `simulated: true`, `0xsim_*` references), and the onchain rail is read-only. No real funds, no wallet key, no KYC step is required to run either one.
 
+**One-minute demo (captions burned in):** https://youtu.be/r8oa1Jg059s
+
 ## Why this exists
 
 Agents that pay per request need two gates that plain API keys do not give:

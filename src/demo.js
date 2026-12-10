@@ -6,7 +6,7 @@ import { roundTrip } from './webhook.js';
 const PORT = Number(process.env.PORT || 8788);
 const server = createServer();
 await new Promise((r) => server.listen(PORT, r));
-console.log(`MeterGate up on :${PORT} | price 1.00 USDC/call (deep 2.00) | policy ${POLICY.maxPerCall}/call, ${POLICY.maxTotal}/run`);
+console.log(`MeterGate up on :${PORT} | price 1.00 USDC/call (deep 2.00) | policy ${POLICY.maxPerCallUsdc}/call, ${POLICY.maxTotalUsdc}/run`);
 
 const customer = await ensureBuyer({
   legalName: 'Autonomous Research Agent (demo)',
@@ -21,7 +21,7 @@ for (const symbol of ['BTC', 'ETH', 'SOL']) {
     console.log(`PAY ${symbol}: REFUSED by policy (${out.blocked})`);
   } else {
     console.log(
-      `PAY ${symbol}: ${out.settlement.status} | ${out.quote.amount} USDC | fee ${out.quote.fee} | ref ${out.settlement.txReference} | tx ${out.settlement.simulated ? 'simulated' : 'live'} | spent ${out.spentTotal.toFixed(2)}`,
+      `PAY ${symbol}: ${out.settlement.status} | ${out.quote.amount} USDC | fee ${out.quote.fee} | ref ${out.settlement.txReference} | tx ${out.settlement.simulated ? 'simulated' : 'live'} | spent ${out.spentTotal}`,
     );
     console.log(`DATA ${symbol}: http ${out.status} ${JSON.stringify(out.body).slice(0, 240)}`);
   }
